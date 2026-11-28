@@ -229,8 +229,8 @@ net_lightness <- c("0" = 1.00, "1" = 0.85, "2" = 0.70, "3" = 0.55, "4" = 0.40)
 
 map_layers <- list(
   geom_sf(data = land, fill = "grey55", color = NA),
-  geom_sf(data = coast, color = "black", linewidth = 0.4),
-  geom_sf(data = admin1, color = "black", linewidth = 0.25),
+  geom_sf(data = coast, color = NA, linewidth = 0.4),
+  geom_sf(data = admin1, color = "white", linewidth = 0.25),
   geom_contour(data = bathy_df, aes(x = x, y = y, z = z),
                breaks = isobath_levels, color = "grey80", linewidth = 0.25),
   scale_color_manual(values = main_clust_cluster_colors,
