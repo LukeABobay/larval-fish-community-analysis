@@ -252,8 +252,8 @@ mapping_df2 <- mapping_df2 %>%
 
 map_layers <- list(
   geom_sf(data = land, fill = "grey55", color = NA),
-  geom_sf(data = coast, color = "black", linewidth = 0.4),
-  geom_sf(data = admin1, color = "black", linewidth = 0.25),
+  geom_sf(data = coast, color = NA, linewidth = 0.4),
+  geom_sf(data = admin1, color = "white", linewidth = 0.25),
   geom_contour(data = bathy_df, aes(x = x, y = y, z = z),
                breaks = isobath_levels, color = "grey80", linewidth = 0.25),
   scale_x_continuous(name = "Longitude (°W)",
@@ -283,8 +283,9 @@ net4_sampling_locations_df <- mocness_clean %>%
          !is.na(seafloor_depth_plot_m))
 
 year_shape_values <- c("2018" = 16, "2019" = 17, "2022" = 15, "2023" = 18)
+# A filled diamond needs sqrt(2) times the square's size for equal edge lengths.
 year_point_size_values <- c("2018" = 1, "2019" = 1,
-                            "2022" = 1, "2023" = 1.6)
+                            "2022" = 1, "2023" = sqrt(2))
 net4_year_point_size_values <- year_point_size_values * 0.5
 environmental_covariate_point_size_values <- net4_year_point_size_values * 1.25
 net4_sampling_locations_text_size <- 12 * 0.875
@@ -306,8 +307,22 @@ seafloor_depth_color_limits <- c(
 seafloor_depth_color_breaks <- c(0, 1000, 2000, 3000)
 seafloor_depth_colors <- c("#4d8d00", "#00897c", "#006091", "#4a0090")
 
+# Place postal-code labels on land within the displayed portion of each state.
+state_label_positions <- tribble(
+  ~postal_code, ~longitude, ~latitude,
+  "WA", -123.6, 47.3,
+  "OR", -123.6, 44.2,
+  "CA", -123.6, 40.8
+)
+
 net4_sampling_locations_map <- ggplot() +
-  map_layers +
+  # Replace the shared land/coast/boundary layers for this sampling map.
+  geom_sf(data = land, fill = "grey55", color = NA) +
+  geom_sf(data = admin1, color = "white", linewidth = 0.25) +
+  geom_text(data = state_label_positions,
+            aes(x = longitude, y = latitude, label = postal_code),
+            color = "white", size = 3) +
+  map_layers[-(1:3)] +
   ggnewscale::new_scale_color() +
   geom_point(
     data = net4_sampling_locations_df,
@@ -327,6 +342,7 @@ net4_sampling_locations_map <- ggplot() +
   ) +
   scale_size_manual(values = net4_year_point_size_values, guide = "none") +
   guides(shape = guide_legend(
+    theme = theme(legend.title = element_text(size = net4_sampling_locations_text_size)),
     override.aes = list(color = "black", size = year_point_size_values,
                         stroke = 0)
   )) +
@@ -359,11 +375,11 @@ environment_depth_plot_df <- environment_covariates_df %>%
   mutate(variable = recode(
     variable,
     mean_temperature_c = "Temperature (C)",
-    mean_salinity_psu = "Salinity (PSU)",
+    mean_salinity_psu = "Salinity",
     dissolved_oxygen_ml_l = "DO (mL L-1)"
   ),
   variable = factor(variable,
-                    levels = c("Temperature (C)", "Salinity (PSU)",
+                    levels = c("Temperature (C)", "Salinity",
                                "DO (mL L-1)"))) %>%
   filter(!is.na(value), !is.na(depth_mean_m),
          !is.na(seafloor_depth_plot_m), !is.na(year))
@@ -394,12 +410,17 @@ make_environment_depth_plot <- function(plot_variable, plot_title, show_y_title 
                  "2023" = "11"),
       drop = FALSE
     ) +
+    # Match the Year heading to the panel text without resizing the depth legend.
     guides(shape = guide_legend(
              title = "Year",
+             theme = theme(legend.title = element_text(size = net4_sampling_locations_text_size)),
              override.aes = list(size = environmental_covariate_point_size_values,
                                  stroke = 0)
            ),
-           linetype = guide_legend(title = "Year")) +
+           linetype = guide_legend(
+             title = "Year",
+             theme = theme(legend.title = element_text(size = net4_sampling_locations_text_size))
+           )) +
     labs(x = plot_title,
          y = "Net tow depth (m)") +
     theme_classic(base_size = 10) +
@@ -417,7 +438,7 @@ temperature_depth_plot <- make_environment_depth_plot(
   "Temperature (C)", "Temperature (°C)", show_y_title = TRUE
 )
 salinity_depth_plot <- make_environment_depth_plot(
-  "Salinity (PSU)", "Salinity (PSU)"
+  "Salinity", "Salinity"
 )
 dissolved_oxygen_depth_plot <- make_environment_depth_plot(
   "DO (mL L-1)",
@@ -761,7 +782,12 @@ p
 
 # Plot abundance of each taxon, grouped by cluster ------------------------
 
-# Add cluster identities and chronological sample IDs
+# Use the left-to-right leaf order of the clustering result from script 02.
+# Keep chronological sample IDs as labels, and preserve this relative order
+# when plotting the samples from each year separately.
+dendrogram_sample_order <- AHC_result$labels[AHC_result$order]
+
+# Add cluster identities, years, and dendrogram positions
 AHC_comm_matrix_transformed_long <- AHC_comm_matrix_transformed %>%
   pivot_longer(cols = all_of(taxa_cols), names_to = "taxon", values_to = "sqrt_concentration") %>%
   left_join(clusters, by = "transect_station_rep_year_net") %>%
@@ -771,14 +797,15 @@ AHC_comm_matrix_transformed_long <- AHC_comm_matrix_transformed %>%
       distinct(),
     by = "transect_station_rep_year_net"
   ) %>%
-  arrange(year, cluster, chrono_sample_ID) %>%
-  mutate(chrono_sample_numeric = chrono_sample_ID,
-         chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID)))
+  mutate(dendrogram_position = match(transect_station_rep_year_net,
+                                     dendrogram_sample_order)) %>%
+  arrange(year, dendrogram_position) %>%
+  mutate(chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID)))
 
 # Compute cluster bounds to use as vertical separators on barplot
 cluster_bounds <- AHC_comm_matrix_transformed_long %>%
-  distinct(year, cluster, chrono_sample_ID) %>%
-  arrange(year, cluster, chrono_sample_ID) %>%
+  distinct(year, cluster, chrono_sample_ID, dendrogram_position) %>%
+  arrange(year, dendrogram_position) %>%
   group_by(year) %>%
   mutate(year_x_position = row_number()) %>%
   group_by(year, cluster) %>%
@@ -805,10 +832,10 @@ fourth_root_bar_heights <- AHC_comm_matrix_fourth_root_long %>%
 
 fourth_root_max_height <- max(fourth_root_bar_heights$total_height)
 
-# Plot proportional taxonomic composition across all net tows, sorted by cluster
+# Plot proportional taxonomic composition across all net tows in dendrogram order
 cluster_proportion_bounds <- AHC_comm_matrix_transformed_long %>%
-  distinct(cluster, chrono_sample_ID, chrono_sample_numeric) %>%
-  arrange(cluster, chrono_sample_numeric) %>%
+  distinct(cluster, chrono_sample_ID, dendrogram_position) %>%
+  arrange(dendrogram_position) %>%
   mutate(x_position = row_number()) %>%
   group_by(cluster) %>%
   summarize(start = min(x_position), end = max(x_position), .groups = "drop")
@@ -823,7 +850,7 @@ stacked_bar_axis_title_size <- 12
 
 clusters_proportion_bar_plot <- ggplot(
   AHC_comm_matrix_transformed_long %>%
-    arrange(cluster, chrono_sample_numeric) %>%
+    arrange(dendrogram_position) %>%
     mutate(chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID))),
   aes(x = chrono_sample_ID,
       y = sqrt_concentration^2,
@@ -842,17 +869,16 @@ clusters_proportion_bar_plot <- ggplot(
              inherit.aes = FALSE) +
   geom_text(data = cluster_proportion_label_positions,
             aes(x = x, y = Inf, label = cluster),
-            vjust = -0.6, size = 3, inherit.aes = FALSE) +
+            vjust = -0.6, size = 3, color = "black", inherit.aes = FALSE) +
   coord_cartesian(clip = "off") +
   scale_x_discrete(guide = guide_axis(angle = 90)) +
   scale_y_continuous(labels = scales::label_number(accuracy = 0.1),
                      expand = expansion(mult = c(0, 0.02))) +
-  labs(x = "Sample", y = "Proportion", title = "Assemblage") +
+  labs(title = "A", x = "Sample", y = "Proportion") +
   theme_classic() +
-  theme(panel.background = element_rect(fill = "white", color = NA),
-        plot.title = element_text(hjust = 0.5,
-                                  size = stacked_bar_axis_title_size,
-                                  margin = margin(b = 12)),
+  theme(plot.title = element_text(face = "bold", size = 14, hjust = 0),
+        plot.title.position = "plot",
+        panel.background = element_rect(fill = "white", color = NA),
         plot.margin = margin(t = 30, r = 5, b = 5, l = 5),
         axis.title.x = element_text(size = stacked_bar_axis_title_size),
         axis.title.y = element_text(size = stacked_bar_axis_title_size),
@@ -864,7 +890,7 @@ ggsave("clusters_proportion_bar_plot.png",
        path = here("output"),
        width = 10, height = 5, units = "in", dpi = 300)
 
-# Plot by transect_station_rep_year, sorted by cluster
+# Plot each year separately, retaining dendrogram order within each year
 make_cluster_abundance_year_plot <- function(plot_data, separator_data, plot_year,
                                              abundance_column = "sqrt_concentration",
                                              y_limit = NULL,
@@ -874,22 +900,17 @@ make_cluster_abundance_year_plot <- function(plot_data, separator_data, plot_yea
                                              show_y_title = show_y_axis) {
   year_plot_data <- plot_data %>%
     filter(year == plot_year) %>%
-    arrange(cluster, chrono_sample_numeric) %>%
+    arrange(dendrogram_position) %>%
     mutate(chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID)))
 
-  year_top_axis_data <- year_plot_data %>%
-    distinct(cluster, chrono_sample_ID, chrono_sample_numeric) %>%
-    arrange(cluster, chrono_sample_numeric) %>%
-    mutate(year_x_position = row_number())
-  year_cluster_label_positions <- year_top_axis_data %>%
+  # Center black assemblage numbers over their bars without an upper axis.
+  year_cluster_label_positions <- year_plot_data %>%
+    distinct(cluster, chrono_sample_ID) %>%
+    mutate(x_position = row_number()) %>%
     group_by(cluster) %>%
-    filter(abs(year_x_position - mean(range(year_x_position))) ==
-             min(abs(year_x_position - mean(range(year_x_position))))) %>%
-    slice(1) %>%
-    ungroup()
-  year_top_axis_labels <- rep("", nrow(year_top_axis_data))
-  year_top_axis_labels[year_cluster_label_positions$year_x_position] <-
-    as.character(year_cluster_label_positions$cluster)
+    summarize(x_position = (min(x_position) + max(x_position)) / 2,
+              .groups = "drop")
+
   year_label_position <- tibble(
     x = -Inf,
     y = Inf,
@@ -915,19 +936,12 @@ make_cluster_abundance_year_plot <- function(plot_data, separator_data, plot_yea
               hjust = -0.06, vjust = 1.25,
               size = 3.5,
               inherit.aes = FALSE) +
+    geom_text(data = year_cluster_label_positions,
+              aes(x = x_position, y = Inf, label = cluster),
+              color = "black", size = 2.5, vjust = -0.6,
+              inherit.aes = FALSE) +
     coord_cartesian(clip = "off") +
-    scale_x_discrete(
-      guide = guide_axis(angle = 90),
-      sec.axis = dup_axis(
-        name = NULL,
-        labels = function(x) {
-          labels <- year_top_axis_labels[seq_along(x)]
-          labels[is.na(labels)] <- ""
-          unname(labels)
-        },
-        guide = guide_axis(angle = 0)
-      )
-    ) +
+    scale_x_discrete(guide = guide_axis(angle = 90)) +
     scale_y_continuous(limits = if (is.null(y_limit)) NULL else c(0, y_limit * 1.05),
                        expand = expansion(mult = c(0, 0))) +
     labs(title = NULL,
@@ -936,10 +950,7 @@ make_cluster_abundance_year_plot <- function(plot_data, separator_data, plot_yea
     guides(fill = guide_legend(ncol = 1)) +
     theme_classic() +
     theme(panel.background = element_rect(fill = "white", color = NA),
-          plot.margin = margin(t = 10, r = 4, b = 5, l = 4),
-          axis.text.x.top = element_text(size = 7),
-          axis.title.x.top = element_blank(),
-          axis.ticks.x.top = element_blank(),
+          plot.margin = margin(t = 18, r = 4, b = 5, l = 4),
           axis.text.x = element_text(size = 3.5),
           axis.title.y = if (show_y_title) element_text() else element_blank(),
           axis.text.y = if (show_y_values) element_text() else element_blank(),
@@ -960,7 +971,6 @@ cluster_year_plots <- map2(cluster_years, seq_along(cluster_years),
                              show_y_values = .y == 1,
                              show_y_title = .y == 1
                            ))
-cluster_abun_header <- text_grob("Assemblage", size = 12)
 
 ## Extract legend
 legend_only <- cowplot::get_legend(cluster_year_plots[[1]] + theme(legend.position = "right"))
@@ -974,11 +984,10 @@ clust_abun_panel_row <- ggarrange(
 )
 
 clust_abun_bar_plot_no_legend <- ggarrange(
-  cluster_abun_header,
   clust_abun_panel_row,
   text_grob("Sample", size = 12),
   ncol = 1,
-  heights = c(0.06, 1, 0.06)
+  heights = c(1, 0.06)
 )
 
 clust_abun_bar_plot <- ggarrange(
@@ -1020,12 +1029,14 @@ fourth_root_clust_abun_panel_row <- ggarrange(
 )
 
 fourth_root_clust_abun_bar_plot_no_legend <- ggarrange(
-  cluster_abun_header,
   fourth_root_clust_abun_panel_row,
   text_grob("Sample", size = 12),
   ncol = 1,
-  heights = c(0.06, 1, 0.06)
-)
+  heights = c(1, 0.06)
+) +
+  labs(title = "B") +
+  theme(plot.title = element_text(face = "bold", size = 14, hjust = 0),
+        plot.title.position = "plot")
 
 ggsave("clusters_abundance_bar_plot_fourth_root.png",
        plot = fourth_root_clust_abun_bar_plot_no_legend,
@@ -1036,12 +1047,12 @@ ggsave("clusters_abundance_bar_plot_fourth_root.png",
 # Plot same but only for the four clusters with the most net tows
 major_clusters_plot_df <- AHC_comm_matrix_transformed_long %>%
   filter(cluster %in% main_clusters) %>%
-  arrange(year, cluster, chrono_sample_numeric) %>%
+  arrange(year, dendrogram_position) %>%
   mutate(chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID)))
 
 major_clusters_bounds <- major_clusters_plot_df %>%
-  distinct(year, cluster, chrono_sample_ID) %>%
-  arrange(year, cluster, chrono_sample_ID) %>%
+  distinct(year, cluster, chrono_sample_ID, dendrogram_position) %>%
+  arrange(year, dendrogram_position) %>%
   group_by(year) %>%
   mutate(year_x_position = row_number()) %>%
   group_by(year, cluster) %>%
@@ -1056,12 +1067,12 @@ make_major_cluster_abundance_year_plot <- function(plot_data, separator_data, pl
                                                    show_y_axis = FALSE) {
   year_plot_data <- plot_data %>%
     filter(year == plot_year) %>%
-    arrange(cluster, chrono_sample_numeric) %>%
+    arrange(dendrogram_position) %>%
     mutate(chrono_sample_ID = factor(chrono_sample_ID, levels = unique(chrono_sample_ID)))
 
   year_top_axis_data <- year_plot_data %>%
-    distinct(cluster, chrono_sample_ID, chrono_sample_numeric) %>%
-    arrange(cluster, chrono_sample_numeric) %>%
+    distinct(cluster, chrono_sample_ID, dendrogram_position) %>%
+    arrange(dendrogram_position) %>%
     mutate(year_x_position = row_number())
   year_cluster_label_positions <- year_top_axis_data %>%
     group_by(cluster) %>%
@@ -1105,7 +1116,7 @@ make_major_cluster_abundance_year_plot <- function(plot_data, separator_data, pl
     theme_light() +
     theme(panel.background = element_rect(fill = "white", color = NA),
           plot.margin = margin(t = 10, r = 4, b = 0, l = 4),
-          axis.text.x.top = element_text(size = 7),
+          axis.text.x.top = element_text(size = 7, color = "black"),
           axis.title.x.top = element_blank(),
           axis.ticks.x.top = element_blank(),
           axis.text.x = element_text(size = 6),
@@ -1128,16 +1139,12 @@ major_cluster_year_plots <- map2(major_cluster_years, seq_along(major_cluster_ye
                                    .x,
                                    show_y_axis = .y == 1
                                  ))
+# Keep year headings above the year-specific panels.
 major_cluster_abun_header <- ggarrange(
-  ggarrange(
-    plotlist = map(major_cluster_years, ~text_grob(as.character(.x), size = 12)),
-    ncol = length(major_cluster_years),
-    nrow = 1,
-    widths = major_cluster_year_widths
-  ),
-  text_grob("Assemblage", size = 12),
-  ncol = 1,
-  heights = c(1, 0.8)
+  plotlist = map(major_cluster_years, ~text_grob(as.character(.x), size = 12)),
+  ncol = length(major_cluster_years),
+  nrow = 1,
+  widths = major_cluster_year_widths
 )
 
 windows()
@@ -1154,7 +1161,7 @@ major_clusters_abun_bar_plot_no_legend <- ggarrange(
   major_clusters_abun_panel_row,
   text_grob("Sample ID", size = 12),
   ncol = 1,
-  heights = c(0.14, 1, 0.06)
+  heights = c(0.06, 1, 0.06)
 )
 
 major_clusters_legend_only <- cowplot::get_legend(major_cluster_year_plots[[1]] + theme(legend.position = "right"))
