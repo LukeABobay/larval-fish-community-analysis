@@ -51,10 +51,11 @@ day_night_inventory <- mocness_clean_by_side %>%
 day_night_valid_tows <- day_night_inventory %>%
   filter(year %in% c(2018, 2019)) %>%
   distinct(year, transect, station, replicate, net, collection_date,
-           transect_station_rep_year_net, mocness_side, start_time_pt, day_night, solar_dayness,
+           transect_station_rep_year, transect_station_rep_year_net,
+           mocness_side, start_time_pt, day_night, solar_dayness,
            volume_m3_best, minimum_depth_m, maximum_depth_m) %>%
   group_by(year, transect, station, replicate, net, collection_date,
-           transect_station_rep_year_net) %>%
+           transect_station_rep_year_net, transect_station_rep_year) %>%
   filter(n_distinct(day_night) == 1) %>%
   summarize(day_night = first(day_night),
             solar_dayness = mean(solar_dayness),
@@ -103,7 +104,9 @@ matched_day_night_taxon_summary <- matched_day_night_counts %>%
   pivot_wider(names_from = day_night, values_from = c(n_tows, positive_tows, total_individuals))
 
 write_csv(matched_day_night_blocks, here("output", "matched_day_night_blocks.csv"))
-write_csv(matched_day_night_tows, here("output", "matched_day_night_tows.csv"))
+matched_day_night_tows %>%
+  select(-transect_station_rep_year) %>%
+  write_csv(here("output", "matched_day_night_tows.csv"))
 write_csv(matched_day_night_taxon_summary, here("output", "matched_day_night_taxon_summary.csv"))
 
 # Use the same taxa in the matched and full models, based on positive catches in matched 2019 tows.
@@ -124,6 +127,7 @@ glmm_depth_mean_scale <- sd(matched_day_night_tows$depth_mean_m)
 glmm_model_data <- matched_day_night_counts %>%
   filter(year == 2019, taxon %in% glmm_retained_taxa) %>%
   mutate(taxon = factor(taxon),
+         transect_station_rep_year = factor(transect_station_rep_year),
          transect_station_rep_year_net = factor(transect_station_rep_year_net),
          solar_dayness_scaled = (solar_dayness - glmm_solar_dayness_center) / glmm_solar_dayness_scale,
          depth_mean_m_scaled = (depth_mean_m - glmm_depth_mean_center) / glmm_depth_mean_scale)
@@ -160,7 +164,7 @@ day_night_tow_abundance <- day_night_inventory %>%
 day_night_tow_plot <- ggplot(day_night_tow_abundance, aes(x = day_night, y = sqrt(total_concentration))) +
   geom_boxplot(width = 0.5, outlier.shape = NA, fill = "grey95") +
   geom_point(position = position_jitter(width = 0.15, height = 0, seed = 1),
-             size = 1.2, alpha = 0.45) +
+             size = 0.9, stroke = 0, alpha = 0.45) +
   facet_wrap(~ mocness_side, nrow = 1, drop = FALSE,
              labeller = labeller(mocness_side = as_labeller(
                c("1" = "'1-'*m^2~mouth", "4" = "'4-'*m^2~mouth"), default = label_parsed))) +
@@ -194,10 +198,11 @@ ggsave("day_night_total_larval_abundance_scatter_by_mocness_side.png", plot = da
 full_tow_covariates <- c("start_latitude_dd", "seafloor_depth_m", "mean_temperature_c",
                          "mean_salinity_psu", "dissolved_oxygen_ml_l", "mean_chl_0_100_m_mgm3")
 full_glmm_tows <- day_night_inventory %>%
-  distinct(transect_station_rep_year_net, collection_date, year, mocness_side,
+  distinct(transect_station_rep_year, transect_station_rep_year_net,
+           collection_date, year, mocness_side,
            solar_dayness, volume_m3_best, minimum_depth_m, maximum_depth_m,
            across(all_of(full_tow_covariates))) %>%
-  group_by(transect_station_rep_year_net, collection_date, year) %>%
+  group_by(transect_station_rep_year_net, collection_date, year, transect_station_rep_year) %>%
   summarize(solar_dayness = mean(solar_dayness),
             volume_filtered_m3 = sum(volume_m3_best),
             depth_mean_m = mean((minimum_depth_m + maximum_depth_m) / 2),
@@ -428,9 +433,11 @@ glmm_taxon_labeller <- positive_tow_labeller(glmm_model_data)
 
 # The matched tows come from a single year. Use the filtered volume
 # corresponding to the usable sides of each tow. Estimate dispersion by taxon.
+# Share a deployment intercept across its nets and a net intercept across its taxa.
 glmm_dayness_depth_model <- glmmTMB(
   individuals_in_tow ~ taxon * solar_dayness_scaled * depth_mean_m_scaled +
     offset(log(volume_filtered_m3)) +
+    (1 | transect_station_rep_year) +
     (1 | transect_station_rep_year_net),
   family = nbinom2,
   dispformula = ~ taxon,
@@ -515,7 +522,7 @@ glmm_deep_diagnostic_plot <- ggplot(glmm_deep_diagnostics, aes(median, taxon)) +
 
 print(glmm_deep_diagnostic_plot)
 
-# The fixed-effect matrix uses a unit volume and zero random effects.
+# The fixed-effect matrix uses a unit volume and zero deployment and net effects.
 glmm_fixed_terms <- terms(~ taxon * solar_dayness_scaled * depth_mean_m_scaled)
 glmm_coef <- fixef(glmm_dayness_depth_model)$cond
 glmm_vcov <- vcov(glmm_dayness_depth_model)$cond
@@ -707,6 +714,7 @@ full_glmm_model_data <- model_data %>%
           mean_chl_0_100_m_mgm3_scaled, volume_filtered_m3) %>%
   mutate(taxon = droplevels(taxon),
          year = droplevels(year),
+         transect_station_rep_year = factor(transect_station_rep_year),
          transect_station_rep_year_net = factor(transect_station_rep_year_net))
 
 full_glmm_taxa <- levels(full_glmm_model_data$taxon)
@@ -738,6 +746,7 @@ full_glmm_integration_depth_weights <- tibble(depth_mean_m = full_glmm_integrati
 
 
 # Retain the full set of mean-model covariates and estimate dispersion by taxon.
+# Use the same deployment and net intercepts as in the matched model.
 full_glmm_dayness_depth_model <- glmmTMB(
   individuals_in_tow ~ taxon * solar_dayness_scaled * depth_mean_m_scaled +
     year +
@@ -745,6 +754,7 @@ full_glmm_dayness_depth_model <- glmmTMB(
     mean_temperature_c_scaled + mean_salinity_psu_scaled +
     dissolved_oxygen_ml_l_scaled + mean_chl_0_100_m_mgm3_scaled +
     offset(log(volume_filtered_m3)) +
+    (1 | transect_station_rep_year) +
     (1 | transect_station_rep_year_net),
   family = nbinom2,
   dispformula = ~ taxon,
@@ -777,8 +787,8 @@ full_glmm_vcov <- vcov(full_glmm_dayness_depth_model)$cond
 
 
 # Adjust each observed tow to the same reference as the surface: one cubic
-# meter, centered environmental covariates, zero tow effect, and equal year
-# weights. Keep its original taxon, depth, and solar dayness.
+# meter, centered environmental covariates, zero deployment and net effects,
+# and equal year weights. Keep its original taxon, depth, and solar dayness.
 full_glmm_observation_grid <- expand_grid(
   full_glmm_model_data %>%
     transmute(observation = row_number(), taxon, solar_dayness_scaled, depth_mean_m_scaled),
@@ -797,7 +807,7 @@ full_glmm_reference_fit <- full_glmm_observation_grid %>%
 
 # Add conditional working residuals to the reference log concentration.
 # For this log-link model, the working residual is (catch - fitted) / fitted,
-# where the fitted catch includes the original year, covariates, and tow effect.
+# where the fitted catch includes the original year, covariates, and both random effects.
 full_glmm_observed_tows <- full_glmm_model_data %>%
   mutate(observation = row_number(),
          working_residual = residuals(full_glmm_dayness_depth_model, type = "working")) %>%
@@ -922,7 +932,7 @@ full_glmm_slope_plot <- ggplot(full_glmm_slope_predictions,
   facet_wrap(~ taxon, scales = "free_y", labeller = full_glmm_taxon_labeller,
              axes = "all", axis.labels = "all_y") +
   labs(x = "Time of day",
-       y = expression(paste("Slope of effect of net tow depth on abundance (", m^{-1}, ")"))) +
+       y = expression(paste("Slope of effect of net tow depth on log concentration (", m^{-1}, ")"))) +
   theme_classic()
 
 ggsave(here("output/glmm_full_data_depth_slope_functions_all_taxa.png"),
@@ -1005,7 +1015,7 @@ full_glmm_integrated_plot <- ggplot(full_glmm_integrated_summary,
   facet_wrap(~ taxon, scales = "free_y", labeller = full_glmm_taxon_labeller,
              axes = "all", axis.labels = "all_y") +
   labs(x = "Time of day",
-       y = expression("log Predicted abundance (ind." ~ m^{-2} * ")")) +
+       y = expression("log Integrated abundance (ind." ~ m^{-2} * ")")) +
   theme_classic()
 
 ggsave(here("output/glmm_full_data_integrated_abundance_functions_all_taxa.png"),
