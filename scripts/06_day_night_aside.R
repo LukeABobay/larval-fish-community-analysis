@@ -314,7 +314,7 @@ plot_relative_abundance_surface <- function(surface_predictions, observed_tows, 
     scale_fill_viridis_c(option = "magma", limits = c(0, 1),
                          oob = scales::oob_squish_any,
                          breaks = c(0, 0.25, 0.5, 0.75, 1),
-                         labels = c("0", "0.25", "0.50", "0.75", "1+")) +
+                         labels = c("0", "0.25", "0.50", "0.75", "1")) +
     facet_wrap(~ taxon, labeller = taxon_labeller,
                axes = "all", axis.labels = "margins") +
     labs(x = "Time of day",
